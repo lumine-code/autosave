@@ -2,7 +2,6 @@ const typeText = (editor, text) =>
   editor.dispatchTextInput({ kind: "insert", text }, () => editor.insertText(text));
 
 const fs = require("fs");
-const os = require("os");
 const path = require("path");
 
 // Polls with real timers; the spec runner freezes the clock by default.
@@ -21,11 +20,8 @@ function conditionPromise(condition, description = "condition", timeout = 30000)
   });
 }
 
-// Autosave saves out from under the suggestion list mid-typing, so the
-// interaction is exercised here, beside autosave: the editor bundles
-// autocomplete, while autosave installs on demand, and a bundled package's
-// suite could never activate this one.
 describe("autosave compatibility with autocomplete", () => {
+  let autosave;
   let editor;
   let editorView;
   let autocompleteManager;
@@ -38,7 +34,6 @@ describe("autosave compatibility with autocomplete", () => {
     lumine.workspace.project.setPaths([path.join(__dirname, "fixtures")]);
     jasmine.useRealClock();
 
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "autosave-autocomplete-"));
     const sample = `var quicksort = function () {
 var sort = function(items) {
   if (items.length <= 1) return items;
@@ -53,7 +48,7 @@ var sort = function(items) {
 return sort(Array.apply(this, arguments));
 };
 `;
-    const filePath = path.join(directory, "sample.js");
+    const filePath = path.join(lumine.getConfigDirPath(), "autocomplete-sample.js");
     fs.writeFileSync(filePath, sample);
 
     lumine.config.set("autosave.enabled", true);
@@ -65,7 +60,7 @@ return sort(Array.apply(this, arguments));
 
     jasmine.attachToDOM(lumine.views.getView(lumine.workspace));
 
-    await lumine.packages.activatePackage("autosave");
+    autosave = (await lumine.packages.activatePackage("autosave")).mainModule;
 
     editor = await lumine.workspace.open(filePath);
     editorView = lumine.views.getView(editor);
@@ -97,7 +92,7 @@ return sort(Array.apply(this, arguments));
     });
   });
 
-  it("keeps the suggestion list open while saving", async () => {
+  it("dismisses suggestions on manual save and keeps them open on autosave of the same file", async () => {
     // Assert on the suggestion list's model state: the overlay element
     // attaches through the editor component's update loop, which a hidden
     // window defers, while `isActive()` answers synchronously.
@@ -113,17 +108,30 @@ return sort(Array.apply(this, arguments));
       "the suggestion list to open after typing",
     );
 
+    const filePath = editor.getPath();
+    const saveEvents = jasmine.createSpy("saveEvents");
+    editor.onDidSave(saveEvents);
+    await lumine.workspace.paneForItem(editor).saveActiveItem();
+    expect(fs.readFileSync(filePath, "utf8")).toBe(editor.getText());
+    expect(saveEvents).toHaveBeenCalledOnceWith({ path: filePath });
+    expect(autocompleteManager.suggestionList.isActive()).toBe(false);
+
     const secondEventPromise = createSuggestionsPromise();
-    editor.save();
-    expect(autocompleteManager.suggestionList.isActive()).toBe(true);
     typeText(editor, "u");
     await secondEventPromise;
     await conditionPromise(
       () => autocompleteManager.suggestionList.isActive(),
-      "the suggestion list to stay open across the second keystroke",
+      "the suggestion list to reopen after the second keystroke",
     );
 
-    editor.save();
+    const automaticSave = spyOn(autosave, "autosaveAllPaneItems").and.callThrough();
+    // Run the window-level autosave trigger while the editor retains focus.
+    window.dispatchEvent(new FocusEvent("blur"));
+    expect(automaticSave).toHaveBeenCalledTimes(1);
+    await automaticSave.calls.mostRecent().returnValue;
+    expect(fs.readFileSync(filePath, "utf8")).toBe(editor.getText());
+    expect(saveEvents).toHaveBeenCalledTimes(2);
+    expect(saveEvents.calls.mostRecent().args).toEqual([{ path: filePath, autoSave: true }]);
     expect(autocompleteManager.suggestionList.isActive()).toBe(true);
 
     // The command is registered on `lumine-text-editor.autocomplete-active`,

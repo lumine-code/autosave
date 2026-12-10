@@ -22,6 +22,8 @@ describe("Autosave file editor blur scope", () => {
       const element = lumine.views.getView(editor);
       lumine.workspace.getElement().appendChild(element);
       const save = spyOn(editor, "save").and.callThrough();
+      const didSave = jasmine.createSpy("didSave");
+      editor.onDidSave(didSave);
       element.dispatchEvent(new FocusEvent("blur"));
       if (mini) {
         if (save.calls.any()) await save.calls.mostRecent().returnValue;
@@ -30,6 +32,7 @@ describe("Autosave file editor blur scope", () => {
       } else {
         expect(save).toHaveBeenCalledTimes(1);
         await save.calls.mostRecent().returnValue;
+        expect(didSave).toHaveBeenCalledOnceWith({ path: editor.getPath(), autoSave: true });
         expect(fs.readFileSync(file, "utf8")).toBe("changed");
       }
     });

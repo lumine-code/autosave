@@ -51,7 +51,9 @@ describe("Autosave", () => {
       spyOn(lumine.workspace.getActivePane(), "saveItem").and.callFake(() => Promise.resolve());
       lumine.workspace.getActivePane().addItem(newItem);
 
-      expect(lumine.workspace.getActivePane().saveItem).toHaveBeenCalledWith(newItem);
+      expect(lumine.workspace.getActivePane().saveItem).toHaveBeenCalledWith(newItem, undefined, {
+        autoSave: true,
+      });
     });
 
     describe("when a pane loses focus", () => {
@@ -124,7 +126,7 @@ describe("Autosave", () => {
         spyOn(lumine.workspace.getActivePane(), "saveItem").and.callFake(() => Promise.resolve());
         lumine.workspace.getActivePane().addItem(newItem);
 
-        expect(lumine.workspace.getActivePane().saveItem).not.toHaveBeenCalledWith(newItem);
+        expect(lumine.workspace.getActivePane().saveItem).not.toHaveBeenCalled();
       });
 
       describe("and a pane loses focus", () => {
@@ -153,7 +155,7 @@ describe("Autosave", () => {
           spyOn(lumine.workspace.getActivePane(), "saveItem").and.callFake(() => Promise.resolve());
           lumine.workspace.getActivePane().addItem(newItem);
 
-          expect(lumine.workspace.getActivePane().saveItem).not.toHaveBeenCalledWith(newItem);
+          expect(lumine.workspace.getActivePane().saveItem).not.toHaveBeenCalled();
         });
 
         describe("and a pane loses focus", () => {
@@ -176,10 +178,10 @@ describe("Autosave", () => {
         spyOn(newItem, "getFileState").and.returnValue("removed");
 
         lumine.config.set("autosave.enabled", true);
-        spyOn(lumine.workspace.getActivePane(), "saveItem").and.callFake(() => Promise.resolve());
+        const save = spyOn(lumine.workspace.getActivePane(), "saveItem").and.resolveTo();
         lumine.workspace.getActivePane().addItem(newItem);
 
-        expect(lumine.workspace.getActivePane().saveItem).not.toHaveBeenCalledWith(newItem);
+        expect(save.calls.allArgs().map(([item]) => item)).not.toContain(newItem);
       });
     });
 

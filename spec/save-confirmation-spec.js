@@ -198,6 +198,7 @@ describe("autosave with buffer save confirmation", () => {
 
     await main.autosavePaneItem(item);
 
+    expect(item.save).toHaveBeenCalledOnceWith();
     expect(fs.readFileSync(filePath, "utf8")).toBe(changed);
     const error = new Error("Unexpected write error");
     error.code = "EACCES";
@@ -210,9 +211,9 @@ describe("autosave with buffer save confirmation", () => {
     lumine.config.set("autosave.enabled", true);
     const pane = lumine.workspace.paneForItem(editor);
     const save = pane.saveItem;
-    spyOn(pane, "saveItem").and.callFake(function (item) {
+    spyOn(pane, "saveItem").and.callFake(function (item, ...args) {
       item.setSaveConfirmation(confirmation);
-      return save.call(this, item);
+      return save.call(this, item, ...args);
     });
     const error = spyOn(pane, "handleSaveError");
     const next = nextConfirmation();
