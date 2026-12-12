@@ -219,6 +219,115 @@ describe("Autosave write ownership", () => {
     expect(editor.getFileState()).toBe("modified");
   });
 
+  for (const allowed of [true, false]) {
+    it(`rechecks the surviving split when its queued writer closes (allowed ${allowed})`, async () => {
+      copy = editor.copy();
+      lumine.workspace.paneForItem(editor).splitRight({ items: [copy] });
+      const { entered, release, save } = pauseAfterFirstWrite();
+      editor.setText("first");
+      const first = main.autosavePaneItem(editor);
+      let queued;
+      try {
+        await entered;
+        editor.setText("second");
+        queued = main.autosavePaneItem(copy);
+        spyOn(editor, "canSaveAutomatically").and.returnValue(allowed);
+        copy.destroy();
+      } finally {
+        release();
+      }
+      await Promise.all([first, queued]);
+      expect(save).toHaveBeenCalledTimes(allowed ? 2 : 1);
+      expect(fs.readFileSync(file, "utf8")).toBe(allowed ? "second" : "first");
+    });
+  }
+
+  it("shares an active buffer write after the split that started it closes", async () => {
+    copy = editor.copy();
+    lumine.workspace.paneForItem(editor).splitRight({ items: [copy] });
+    const { entered, release, save } = pauseAfterFirstWrite();
+    editor.setText("current");
+    const first = main.autosavePaneItem(copy);
+    let second;
+    try {
+      await entered;
+      copy.destroy();
+      second = main.autosavePaneItem(editor);
+    } finally {
+      release();
+    }
+    await Promise.all([first, second]);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(editor.getFileState()).toBe("unmodified");
+    expect(fs.readFileSync(file, "utf8")).toBe("current");
+  });
+
+  for (const returnToOriginal of [false, true]) {
+    it(`rejects a target changed by an autosave predicate (returned ${returnToOriginal})`, async () => {
+      const renamed = file + ".missing";
+      const save = spyOn(main, "savePaneItem").and.resolveTo();
+      let watched = editor;
+      main.provideAutosave().dontSaveIf((item) => {
+        if (item === watched) {
+          watched = null;
+          item.getBuffer().setPath(renamed);
+          if (returnToOriginal) item.getBuffer().setPath(file);
+        }
+        return false;
+      });
+      editor.setText("changed");
+      await main.autosavePaneItem(editor);
+      expect(watched).toBeNull();
+      expect(save).not.toHaveBeenCalled();
+      expect(fs.existsSync(renamed)).toBeFalse();
+    });
+  }
+
+  it("retires queued writes when the path changes away and back", async () => {
+    const paused = Promise.withResolvers();
+    const save = spyOn(main, "savePaneItem").and.returnValue(paused.promise);
+    editor.setText("first");
+    const first = main.autosavePaneItem(editor);
+    editor.setText("second");
+    const queued = main.autosavePaneItem(editor);
+    buffer.setPath(file + ".renamed");
+    buffer.setPath(file);
+    paused.resolve();
+    await Promise.all([first, queued]);
+    expect(save).toHaveBeenCalledTimes(1);
+    await main.autosavePaneItem(editor);
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it("accepts a save requested by an early listener for the newly assigned path", async () => {
+    const renamed = file + ".renamed";
+    fs.writeFileSync(renamed, "destination");
+    const paused = Promise.withResolvers();
+    const writes = [];
+    spyOn(main, "savePaneItem").and.callFake((item) => {
+      writes.push(item.getPath());
+      if (writes.length === 1) return paused.promise;
+    });
+    let queued;
+    const listener = buffer.onDidChangePath(() => {
+      queued = main.autosavePaneItem(editor);
+    });
+    try {
+      editor.setText("first");
+      const first = main.autosavePaneItem(editor);
+      buffer.setPath(renamed);
+      expect(writes).toEqual([file]);
+      paused.resolve();
+      await Promise.all([first, queued]);
+      expect(writes).toEqual([file, renamed]);
+    } finally {
+      paused.resolve();
+      listener.dispose();
+      buffer.setPath(file);
+      fs.rmSync(renamed, { force: true });
+    }
+  });
+
   it("does not recreate a file removed after a follow-up blur was queued", async () => {
     const { entered, release, save } = pauseAfterFirstWrite();
     const autosave = spyOn(main, "autosavePaneItem").and.callThrough();
