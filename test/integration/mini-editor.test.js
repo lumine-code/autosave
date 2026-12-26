@@ -34,10 +34,9 @@ describe("Autosave file editor blur scope", () => {
       } else {
         assert.equal(save.mock.callCount(), 1);
         await save.mock.calls.at(-1).result;
-        assert.deepEqual(
-          didSave.mock.calls.map((call) => call.arguments),
-          [[{ path: editor.getPath(), autoSave: true }]],
-        );
+        assert.deepEqual(globalThis.callArgs(didSave), [
+          [{ path: editor.getPath(), autoSave: true }],
+        ]);
         assert.equal(fs.readFileSync(file, "utf8"), "changed");
       }
     });

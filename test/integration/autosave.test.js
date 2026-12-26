@@ -1,6 +1,5 @@
 const { describe, beforeEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { isDeepStrictEqual } = require("node:util");
 const fs = require("fs");
 const path = require("path");
 
@@ -51,17 +50,9 @@ describe("Autosave", () => {
       );
       lumine.workspace.getActivePane().addItem(newItem);
 
-      assert.ok(
-        lumine.workspace.getActivePane().saveItem.mock.calls.some((call) =>
-          isDeepStrictEqual(call.arguments, [
-            newItem,
-            undefined,
-            {
-              autoSave: true,
-            },
-          ]),
-        ),
-      );
+      globalThis.assertCalledWith(lumine.workspace.getActivePane().saveItem, newItem, undefined, {
+        autoSave: true,
+      });
     });
 
     describe("when a pane loses focus", () => {
@@ -395,7 +386,7 @@ describe("Autosave", () => {
   });
 
   describe("dontSaveIf service", () => {
-    it("doesn't save a paneItem if a predicate function registered via the dontSaveIf service returns true", async () => {
+    it("doesn't save a paneItem if a predicate function registered via the dontSaveIf service returns true", () => {
       lumine.workspace.getActivePane().addItem(otherItem1);
       lumine.config.set("autosave.enabled", true);
       const service = lumine.packages.getActivePackage("autosave").mainModule.provideAutosave();

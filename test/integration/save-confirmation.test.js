@@ -81,7 +81,7 @@ describe("autosave with buffer save confirmation", () => {
     save.mock.resetCalls();
     const element = item.getElement();
     element.dispatchEvent(new element.ownerDocument.defaultView.FocusEvent("blur"));
-    assert.ok(save.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [item])));
+    globalThis.assertCalledWith(save, item);
     await save.mock.calls.at(-1).result;
   }
 
@@ -199,10 +199,7 @@ describe("autosave with buffer save confirmation", () => {
 
     await main.autosavePaneItem(item);
 
-    assert.deepEqual(
-      item.save.mock.calls.map((call) => call.arguments),
-      [[]],
-    );
+    assert.deepEqual(globalThis.callArgs(item.save), [[]]);
     assert.equal(fs.readFileSync(filePath, "utf8"), changed);
     const error = new Error("Unexpected write error");
     error.code = "EACCES";

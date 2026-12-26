@@ -117,10 +117,7 @@ return sort(Array.apply(this, arguments));
       editor.onDidSave(saveEvents);
       await lumine.workspace.paneForItem(editor).saveActiveItem();
       assert.equal(fs.readFileSync(filePath, "utf8"), editor.getText());
-      assert.deepEqual(
-        saveEvents.mock.calls.map((call) => call.arguments),
-        [[{ path: filePath }]],
-      );
+      assert.deepEqual(globalThis.callArgs(saveEvents), [[{ path: filePath }]]);
       assert.equal(autocompleteManager.suggestionList.isActive(), false);
 
       const secondEventPromise = createSuggestionsPromise();

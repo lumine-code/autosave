@@ -1,6 +1,5 @@
 const { describe, beforeEach, afterEach, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { isDeepStrictEqual } = require("node:util");
 describe("autosave in editor windows", () => {
   beforeEach(async () => {
     globalThis.attachToDOM(lumine.workspace.getElement());
@@ -17,7 +16,7 @@ describe("autosave in editor windows", () => {
     const save = t.mock.method(main, "autosavePaneItem", () => {});
     const nativeWindow = extra.getDocument().defaultView;
     editor.getElement().dispatchEvent(new nativeWindow.FocusEvent("blur"));
-    assert.ok(save.mock.calls.some((call) => isDeepStrictEqual(call.arguments, [editor])));
+    globalThis.assertCalledWith(save, editor);
     await lumine.workspace.attachWindow(extra);
     save.mock.resetCalls();
     nativeWindow.dispatchEvent(new nativeWindow.FocusEvent("blur"));

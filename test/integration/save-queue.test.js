@@ -88,10 +88,7 @@ describe("Autosave write ownership", () => {
     assert.equal(await closing, true);
     await waitForSaves(autosave);
     assert.equal(willSave.mock.callCount(), 1);
-    assert.deepEqual(
-      didSave.mock.calls.map((call) => call.arguments),
-      [[{ path: file, autoSave: true }]],
-    );
+    assert.deepEqual(globalThis.callArgs(didSave), [[{ path: file, autoSave: true }]]);
     assert.equal(fs.readFileSync(file, "utf8"), "changed");
   });
 
