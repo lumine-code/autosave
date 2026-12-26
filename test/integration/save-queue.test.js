@@ -1,3 +1,5 @@
+const { describe, beforeEach, afterEach, it } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -5,8 +7,7 @@ describe("Autosave write ownership", () => {
   let main, file, editor, buffer, copy;
 
   beforeEach(async () => {
-    jasmine.useRealClock();
-    jasmine.attachToDOM(lumine.workspace.getElement());
+    globalThis.attachToDOM(lumine.workspace.getElement());
     lumine.config.set("autosave.enabled", false);
     main = (await lumine.packages.activatePackage("autosave")).mainModule;
     file = path.join(lumine.getConfigDirPath(), "autosave-queue.txt");
@@ -33,19 +34,20 @@ describe("Autosave write ownership", () => {
   }
 
   function waitForRequests(save, count) {
-    return conditionPromise(() => save.calls.count() >= count, "all autosave requests");
+    return conditionPromise(() => save.mock.callCount() >= count, "all autosave requests");
   }
 
   function waitForSaves(save) {
-    return Promise.all(save.calls.all().map(({ returnValue }) => returnValue));
+    return Promise.all(save.mock.calls.map(({ result }) => result));
   }
 
-  function pauseAfterFirstWrite() {
+  function pauseAfterFirstWrite(t) {
     const { promise: entered, resolve: start } = Promise.withResolvers();
     const { promise: paused, resolve: release } = Promise.withResolvers();
     const nativeSave = buffer.buffer.save.bind(buffer.buffer);
-    const save = spyOn(buffer.buffer, "save").and.callFake(async (...args) => {
-      const first = save.calls.count() === 1;
+    let writes = 0;
+    const save = t.mock.method(buffer.buffer, "save", async (...args) => {
+      const first = ++writes === 1;
       const result = await nativeSave(...args);
       if (first) {
         start();
@@ -56,43 +58,46 @@ describe("Autosave write ownership", () => {
     return { entered, release, save };
   }
 
-  it("shares one real write across blur and close for two editors of the same buffer", async () => {
+  it("shares one real write across blur and close for two editors of the same buffer", async (t) => {
     lumine.config.set("autosave.enabled", false);
     copy = editor.copy();
     const otherPane = lumine.workspace.paneForItem(editor).splitRight({ items: [copy] });
-    expect(copy.getBuffer()).toBe(buffer);
+    assert.equal(copy.getBuffer(), buffer);
     lumine.config.set("autosave.enabled", true);
 
     const { promise: paused, resolve: release } = Promise.withResolvers();
-    const willSave = jasmine.createSpy("will save").and.returnValue(paused);
-    const didSave = jasmine.createSpy("did save");
+    const willSave = t.mock.fn(() => paused);
+    const didSave = t.mock.fn();
     buffer.onWillSave(willSave);
     buffer.onDidSave(didSave);
-    const autosave = spyOn(main, "autosavePaneItem").and.callThrough();
+    const autosave = t.mock.method(main, "autosavePaneItem");
     editor.setText("changed");
 
     let closing;
     try {
       blur(editor);
-      await conditionPromise(() => willSave.calls.any(), "the initial save hook");
+      await conditionPromise(() => willSave.mock.callCount() > 0, "the initial save hook");
       blur();
       closing = otherPane.destroyItem(copy);
       await waitForRequests(autosave, 4);
-      expect(copy.isDestroyed()).toBe(false);
+      assert.equal(copy.isDestroyed(), false);
     } finally {
       release();
     }
 
-    expect(await closing).toBe(true);
+    assert.equal(await closing, true);
     await waitForSaves(autosave);
-    expect(willSave).toHaveBeenCalledTimes(1);
-    expect(didSave).toHaveBeenCalledOnceWith({ path: file, autoSave: true });
-    expect(fs.readFileSync(file, "utf8")).toBe("changed");
+    assert.equal(willSave.mock.callCount(), 1);
+    assert.deepEqual(
+      didSave.mock.calls.map((call) => call.arguments),
+      [[{ path: file, autoSave: true }]],
+    );
+    assert.equal(fs.readFileSync(file, "utf8"), "changed");
   });
 
-  it("saves a newer requested revision before completing a close", async () => {
-    const { entered, release, save } = pauseAfterFirstWrite();
-    const autosave = spyOn(main, "autosavePaneItem").and.callThrough();
+  it("saves a newer requested revision before completing a close", async (t) => {
+    const { entered, release, save } = pauseAfterFirstWrite(t);
+    const autosave = t.mock.method(main, "autosavePaneItem");
     const pane = lumine.workspace.paneForItem(editor);
     editor.setText("first");
 
@@ -100,7 +105,7 @@ describe("Autosave write ownership", () => {
     try {
       blur(editor);
       await entered;
-      expect(fs.readFileSync(file, "utf8")).toBe("first");
+      assert.equal(fs.readFileSync(file, "utf8"), "first");
       editor.setText("second");
       blur();
       closing = pane.destroyItem(editor);
@@ -109,27 +114,28 @@ describe("Autosave write ownership", () => {
       release();
     }
 
-    expect(await closing).toBe(true);
+    assert.equal(await closing, true);
     await waitForSaves(autosave);
-    expect(save).toHaveBeenCalledTimes(2);
-    expect(fs.readFileSync(file, "utf8")).toBe("second");
+    assert.equal(save.mock.callCount(), 2);
+    assert.equal(fs.readFileSync(file, "utf8"), "second");
   });
 
-  it("reports one overlapping write failure and retries on a later blur", async () => {
+  it("reports one overlapping write failure and retries on a later blur", async (t) => {
     const { promise: entered, resolve: start } = Promise.withResolvers();
     const { promise: paused, resolve: release } = Promise.withResolvers();
     const nativeSave = buffer.buffer.save.bind(buffer.buffer);
     let failing = true;
-    const save = spyOn(buffer.buffer, "save").and.callFake(async (...args) => {
-      if (save.calls.count() === 1) {
+    let writes = 0;
+    const save = t.mock.method(buffer.buffer, "save", async (...args) => {
+      if (++writes === 1) {
         start();
         await paused;
       }
       if (failing) throw Object.assign(new Error("Fixture write failure"), { code: "EIO" });
       return nativeSave(...args);
     });
-    const autosave = spyOn(main, "autosavePaneItem").and.callThrough();
-    const warned = spyOn(lumine.notifications, "addWarning");
+    const autosave = t.mock.method(main, "autosavePaneItem");
+    const warned = t.mock.method(lumine.notifications, "addWarning", () => {});
     editor.setText("changed");
 
     try {
@@ -141,32 +147,33 @@ describe("Autosave write ownership", () => {
     }
 
     await waitForSaves(autosave);
-    expect(warned).toHaveBeenCalledTimes(1);
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(fs.readFileSync(file, "utf8")).toBe("original");
-    expect(editor.getFileState()).toBe("modified");
+    assert.equal(warned.mock.callCount(), 1);
+    assert.equal(save.mock.callCount(), 1);
+    assert.equal(fs.readFileSync(file, "utf8"), "original");
+    assert.equal(editor.getFileState(), "modified");
 
     failing = false;
     blur(editor);
-    await autosave.calls.mostRecent().returnValue;
-    expect(save).toHaveBeenCalledTimes(2);
-    expect(fs.readFileSync(file, "utf8")).toBe("changed");
+    await autosave.mock.calls.at(-1).result;
+    assert.equal(save.mock.callCount(), 2);
+    assert.equal(fs.readFileSync(file, "utf8"), "changed");
   });
 
-  it("reports an unexpected write failure while a newer queued save still completes the close", async () => {
+  it("reports an unexpected write failure while a newer queued save still completes the close", async (t) => {
     const { promise: entered, resolve: start } = Promise.withResolvers();
     const { promise: paused, resolve: release } = Promise.withResolvers();
     const nativeSave = buffer.buffer.save.bind(buffer.buffer);
     const failure = new Error("Unexpected autosave write failure");
-    const save = spyOn(buffer.buffer, "save").and.callFake(async (...args) => {
-      if (save.calls.count() === 1) {
+    let writes = 0;
+    const save = t.mock.method(buffer.buffer, "save", async (...args) => {
+      if (++writes === 1) {
         start();
         await paused;
         throw failure;
       }
       return nativeSave(...args);
     });
-    const autosave = spyOn(main, "autosavePaneItem").and.callThrough();
+    const autosave = t.mock.method(main, "autosavePaneItem");
     const pane = lumine.workspace.paneForItem(editor);
     const requests = [];
     const request = (result) =>
@@ -190,17 +197,17 @@ describe("Autosave write ownership", () => {
     }
 
     const [first, latest, close] = await Promise.all(requests);
-    expect(first.error).toBe(failure);
-    expect(latest).toEqual({ value: undefined });
-    expect(close).toEqual({ value: true });
-    expect(save).toHaveBeenCalledTimes(2);
-    expect(fs.readFileSync(file, "utf8")).toBe("second");
-    expect(editor.isDestroyed()).toBe(true);
+    assert.equal(first.error, failure);
+    assert.deepEqual(latest, { value: undefined });
+    assert.deepEqual(close, { value: true });
+    assert.equal(save.mock.callCount(), 2);
+    assert.equal(fs.readFileSync(file, "utf8"), "second");
+    assert.equal(editor.isDestroyed(), true);
   });
 
-  it("rechecks autosave permission before writing a queued revision", async () => {
-    const { entered, release, save } = pauseAfterFirstWrite();
-    const autosave = spyOn(main, "autosavePaneItem").and.callThrough();
+  it("rechecks autosave permission before writing a queued revision", async (t) => {
+    const { entered, release, save } = pauseAfterFirstWrite(t);
+    const autosave = t.mock.method(main, "autosavePaneItem");
     editor.setText("first");
 
     try {
@@ -214,16 +221,16 @@ describe("Autosave write ownership", () => {
     }
 
     await waitForSaves(autosave);
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(fs.readFileSync(file, "utf8")).toBe("first");
-    expect(editor.getFileState()).toBe("modified");
+    assert.equal(save.mock.callCount(), 1);
+    assert.equal(fs.readFileSync(file, "utf8"), "first");
+    assert.equal(editor.getFileState(), "modified");
   });
 
   for (const allowed of [true, false]) {
-    it(`rechecks the surviving split when its queued writer closes (allowed ${allowed})`, async () => {
+    it(`rechecks the surviving split when its queued writer closes (allowed ${allowed})`, async (t) => {
       copy = editor.copy();
       lumine.workspace.paneForItem(editor).splitRight({ items: [copy] });
-      const { entered, release, save } = pauseAfterFirstWrite();
+      const { entered, release, save } = pauseAfterFirstWrite(t);
       editor.setText("first");
       const first = main.autosavePaneItem(editor);
       let queued;
@@ -231,21 +238,22 @@ describe("Autosave write ownership", () => {
         await entered;
         editor.setText("second");
         queued = main.autosavePaneItem(copy);
-        spyOn(editor, "canSaveAutomatically").and.returnValue(allowed);
+        const canSaveAutomaticallyResult = allowed;
+        t.mock.method(editor, "canSaveAutomatically", () => canSaveAutomaticallyResult);
         copy.destroy();
       } finally {
         release();
       }
       await Promise.all([first, queued]);
-      expect(save).toHaveBeenCalledTimes(allowed ? 2 : 1);
-      expect(fs.readFileSync(file, "utf8")).toBe(allowed ? "second" : "first");
+      assert.equal(save.mock.callCount(), allowed ? 2 : 1);
+      assert.equal(fs.readFileSync(file, "utf8"), allowed ? "second" : "first");
     });
   }
 
-  it("shares an active buffer write after the split that started it closes", async () => {
+  it("shares an active buffer write after the split that started it closes", async (t) => {
     copy = editor.copy();
     lumine.workspace.paneForItem(editor).splitRight({ items: [copy] });
-    const { entered, release, save } = pauseAfterFirstWrite();
+    const { entered, release, save } = pauseAfterFirstWrite(t);
     editor.setText("current");
     const first = main.autosavePaneItem(copy);
     let second;
@@ -257,15 +265,15 @@ describe("Autosave write ownership", () => {
       release();
     }
     await Promise.all([first, second]);
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(editor.getFileState()).toBe("unmodified");
-    expect(fs.readFileSync(file, "utf8")).toBe("current");
+    assert.equal(save.mock.callCount(), 1);
+    assert.equal(editor.getFileState(), "unmodified");
+    assert.equal(fs.readFileSync(file, "utf8"), "current");
   });
 
   for (const returnToOriginal of [false, true]) {
-    it(`rejects a target changed by an autosave predicate (returned ${returnToOriginal})`, async () => {
+    it(`rejects a target changed by an autosave predicate (returned ${returnToOriginal})`, async (t) => {
       const renamed = file + ".missing";
-      const save = spyOn(main, "savePaneItem").and.resolveTo();
+      const save = t.mock.method(main, "savePaneItem", async () => {});
       let watched = editor;
       main.provideAutosave().dontSaveIf((item) => {
         if (item === watched) {
@@ -277,15 +285,16 @@ describe("Autosave write ownership", () => {
       });
       editor.setText("changed");
       await main.autosavePaneItem(editor);
-      expect(watched).toBeNull();
-      expect(save).not.toHaveBeenCalled();
-      expect(fs.existsSync(renamed)).toBeFalse();
+      assert.equal(watched, null);
+      assert.equal(save.mock.callCount(), 0);
+      assert.equal(fs.existsSync(renamed), false);
     });
   }
 
-  it("retires queued writes when the path changes away and back", async () => {
+  it("retires queued writes when the path changes away and back", async (t) => {
     const paused = Promise.withResolvers();
-    const save = spyOn(main, "savePaneItem").and.returnValue(paused.promise);
+    const savePaneItemResult = paused.promise;
+    const save = t.mock.method(main, "savePaneItem", () => savePaneItemResult);
     editor.setText("first");
     const first = main.autosavePaneItem(editor);
     editor.setText("second");
@@ -294,17 +303,17 @@ describe("Autosave write ownership", () => {
     buffer.setPath(file);
     paused.resolve();
     await Promise.all([first, queued]);
-    expect(save).toHaveBeenCalledTimes(1);
+    assert.equal(save.mock.callCount(), 1);
     await main.autosavePaneItem(editor);
-    expect(save).toHaveBeenCalledTimes(2);
+    assert.equal(save.mock.callCount(), 2);
   });
 
-  it("accepts a save requested by an early listener for the newly assigned path", async () => {
+  it("accepts a save requested by an early listener for the newly assigned path", async (t) => {
     const renamed = file + ".renamed";
     fs.writeFileSync(renamed, "destination");
     const paused = Promise.withResolvers();
     const writes = [];
-    spyOn(main, "savePaneItem").and.callFake((item) => {
+    t.mock.method(main, "savePaneItem", (item) => {
       writes.push(item.getPath());
       if (writes.length === 1) return paused.promise;
     });
@@ -316,10 +325,10 @@ describe("Autosave write ownership", () => {
       editor.setText("first");
       const first = main.autosavePaneItem(editor);
       buffer.setPath(renamed);
-      expect(writes).toEqual([file]);
+      assert.deepEqual(writes, [file]);
       paused.resolve();
       await Promise.all([first, queued]);
-      expect(writes).toEqual([file, renamed]);
+      assert.deepEqual(writes, [file, renamed]);
     } finally {
       paused.resolve();
       listener.dispose();
@@ -328,9 +337,9 @@ describe("Autosave write ownership", () => {
     }
   });
 
-  it("does not recreate a file removed after a follow-up blur was queued", async () => {
-    const { entered, release, save } = pauseAfterFirstWrite();
-    const autosave = spyOn(main, "autosavePaneItem").and.callThrough();
+  it("does not recreate a file removed after a follow-up blur was queued", async (t) => {
+    const { entered, release, save } = pauseAfterFirstWrite(t);
+    const autosave = t.mock.method(main, "autosavePaneItem");
     editor.setText("first");
 
     try {
@@ -344,7 +353,7 @@ describe("Autosave write ownership", () => {
     }
 
     await waitForSaves(autosave);
-    expect(save).toHaveBeenCalledTimes(1);
-    expect(fs.existsSync(file)).toBe(false);
+    assert.equal(save.mock.callCount(), 1);
+    assert.equal(fs.existsSync(file), false);
   });
 });
